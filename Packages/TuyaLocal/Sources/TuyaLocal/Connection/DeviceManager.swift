@@ -60,6 +60,11 @@ public actor DeviceManager {
 
     public func connection(for deviceID: String) -> DeviceConnection? { connections[deviceID] }
 
+    /// Smoothed send-to-ack time of one light (see `DeviceConnection.sendAckEstimate`).
+    public func sendAckEstimate(for deviceID: String) async -> Duration? {
+        await connections[deviceID]?.sendAckEstimate
+    }
+
     /// Applies a datapoint patch to the given lights (all registered lights when `ids` is nil).
     /// Each connection merges it immediately; none waits on another.
     public func setDesired(_ patch: DPMap, for ids: [String]? = nil) async {

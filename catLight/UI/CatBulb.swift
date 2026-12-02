@@ -71,24 +71,39 @@ struct CatBulbEmblem: View {
     }
 }
 
-/// Menu bar image: monochrome cat-bulb glyph (eyes/muzzle cut out) plus a colored status dot.
+/// Menu bar image: the cat-bulb glyph, drawn in the light's colour (no status dot).
 enum StatusItemImage {
+    /// Tints with a relative luminance above this are pale enough to vanish on a light menu bar.
+    static let paleLuminance = 0.8
+
     /// - Parameters:
-    ///   - glyph: color of the glyph (the menu bar's label color for the current appearance).
-    ///   - dot: color of the status dot, or `nil` for gray.
-    static func make(glyph: NSColor, dot: NSColor?) -> NSImage {
+    ///   - tint: the light's colour at full brightness, or `nil` when the light is off or offline.
+    ///   - lightMenuBar: true when the menu bar is light (its label colour is dark).
+    /// With a tint the glyph is a colour image; without one it is a template at half opacity, so macOS draws it in
+    /// the menu bar's own text colour and the reduced opacity reads as "inactive".
+    static func make(tint: NSColor?, lightMenuBar: Bool) -> NSImage {
         let size = NSSize(width: 27, height: 18)
-        let image = NSImage(size: size, flipped: true) { rect in
+        let outlined = lightMenuBar && tint.map { relativeLuminance($0) > paleLuminance } == true
+        let image = NSImage(size: size, flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let s: CGFloat = 18.0 / 48.0
             ctx.saveGState()
             ctx.scaleBy(x: s, y: s)
-            ctx.setFillColor(glyph.cgColor)
-            ctx.addPath(CatBulbArt.barBody.cgPath)
-            ctx.fillPath()
-            ctx.addPath(CatBulbArt.barCapUpper.cgPath)
-            ctx.addPath(CatBulbArt.barCapLower.cgPath)
-            ctx.fillPath()
+            let glyph = [CatBulbArt.barBody, CatBulbArt.barCapUpper, CatBulbArt.barCapLower]
+            if outlined {
+                // A faint outline in the menu bar's text colour keeps a pale tint visible on a light bar.
+                ctx.setStrokeColor(NSColor(white: 0, alpha: 0.35).cgColor)
+                ctx.setLineWidth(0.75 / s)
+                for path in glyph {
+                    ctx.addPath(path.cgPath)
+                    ctx.strokePath()
+                }
+            }
+            ctx.setFillColor((tint ?? NSColor(white: 0, alpha: 0.5)).cgColor)
+            for path in glyph {
+                ctx.addPath(path.cgPath)
+                ctx.fillPath()
+            }
             // Cut-outs: eyes, mouth, whiskers.
             ctx.setBlendMode(.clear)
             for cx in [19.0, 29.0] { ctx.fillEllipse(in: CGRect(x: cx - 2.2, y: 24.5 - 2.2, width: 4.4, height: 4.4)) }
@@ -100,14 +115,19 @@ enum StatusItemImage {
             ctx.addPath(CatBulbArt.barWhiskers.cgPath)
             ctx.strokePath()
             ctx.restoreGState()
-            // Status dot
-            ctx.setBlendMode(.normal)
-            let dotColor = dot ?? NSColor(white: 0.5, alpha: 1)
-            ctx.setFillColor(dotColor.cgColor)
-            ctx.fillEllipse(in: CGRect(x: 20, y: 6, width: 6, height: 6))
             return true
         }
-        image.isTemplate = false
+        image.isTemplate = tint == nil
         return image
+    }
+
+    /// WCAG relative luminance of an sRGB colour (0 black … 1 white).
+    static func relativeLuminance(_ color: NSColor) -> Double {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
+        func linear(_ c: CGFloat) -> Double {
+            let v = Double(c)
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
     }
 }

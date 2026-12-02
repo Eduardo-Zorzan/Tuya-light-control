@@ -16,6 +16,8 @@ final class FakeTuyaDevice: @unchecked Sendable {
         var respondToNegotiation = true
         /// The first N CONTROL frames are received (and recorded) but silently ignored: no ack, no effect.
         var swallowControls = 0
+        /// Delay before a CONTROL frame is acknowledged (the change itself is applied at once).
+        var ackDelay: Duration = .zero
     }
 
     let version: TuyaVersion
@@ -207,7 +209,10 @@ final class FakeTuyaDevice: @unchecked Sendable {
             }
             if swallow { return }
             if b.applyControl { lock.withLock { for (k, v) in set { _dps[k] = v } } }
-            if b.ackControl { reply(conn, command: frame.command, seq: frame.seq, payload: Data()) }
+            if b.ackControl {
+                let ack = { self.reply(conn, command: frame.command, seq: frame.seq, payload: Data()) }
+                if b.ackDelay > .zero { queue.asyncAfter(deadline: .now() + b.ackDelay.timeInterval, execute: ack) } else { ack() }
+            }
             if b.pushStatusOnControl && b.applyControl { sendStatus(set, on: conn) }
         default:
             break

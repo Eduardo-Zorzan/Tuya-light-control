@@ -15,7 +15,7 @@ catLight/              Xcode app target (project: catLight.xcodeproj): status it
 
 ## Prerequisites
 
-- macOS 14 or later
+- macOS 14.2 or later (the Modo Música audio capture uses Core Audio process taps, which arrived in 14.2)
 - **Xcode 16+** (developed with Xcode 27.2), selected with `xcode-select`, license accepted and
   first-launch components installed (`sudo xcodebuild -license accept`, `sudo xcodebuild -runFirstLaunch`)
 - The `TuyaLocal` package alone only needs a Swift 6 toolchain
@@ -51,6 +51,13 @@ xcodebuild -project catLight.xcodeproj -scheme catLight build
 ```bash
 xcodebuild -project catLight.xcodeproj -scheme catLight test
 ```
+
+## Modo Música (lights follow the music)
+
+The **Modo Música** card in the Cenas tab makes the selected lights follow the audio playing on the Mac,
+whatever app plays it. The first time you start it, macOS asks for permission to capture audio from
+other apps (System Settings › Privacy & Security). If you deny it, the card shows a button that opens
+that pane. The audio is analyzed in memory only: nothing is recorded, stored or sent anywhere.
 
 ## Running the app
 

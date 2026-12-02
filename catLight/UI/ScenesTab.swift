@@ -13,8 +13,68 @@ struct ScenesTab: View {
                 ForEach(LightScene.all) { scene in
                     SceneCard(scene: scene, active: model.activeSceneID == scene.id) { model.applyScene(scene) }
                 }
+                MusicCard(
+                    status: model.musicMode,
+                    toggle: { model.toggleMusicMode() },
+                    openSettings: { model.openAudioPrivacySettings() })
             }
         }
+    }
+}
+
+/// "Modo Música": the lights follow the music playing on the Mac. Tapping it starts or stops the mode.
+struct MusicCard: View {
+    let status: MusicModeStatus?
+    let toggle: () -> Void
+    let openSettings: () -> Void
+    @State private var hovering = false
+
+    private let accent = Color(red: 0.98, green: 0.36, blue: 0.62)
+
+    private var on: Bool { status != nil && status != .permissionNeeded }
+
+    private var statusText: String {
+        switch status {
+        case nil: return "Luzes seguem a música"
+        case .detecting?: return "Detectando o ritmo…"
+        case .playing(let bpm)?: return "~\(bpm) BPM"
+        case .waiting?: return "Aguardando música"
+        case .permissionNeeded?: return "Permissão necessária"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("♪").font(.system(size: 14))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 8).fill(accent.opacity(0.2)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(accent.opacity(0.3), lineWidth: 1))
+                .padding(.bottom, 8)
+            Text("Modo Música")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(hovering || on ? accent : .white)
+            Text(statusText).font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            if status == .permissionNeeded {
+                Button("Abrir Ajustes", action: openSettings)
+                    .buttonStyle(PillButtonStyle(prominent: true))
+                    .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .groupCard()
+        .overlay(
+            RoundedRectangle(cornerRadius: 13).stroke(
+                on ? accent : hovering ? accent.opacity(0.5) : .clear, lineWidth: on ? 1.5 : 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 13))
+        .onTapGesture(perform: toggle)
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Modo Música, \(statusText)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityAddTraits(.isButton)
     }
 }
 

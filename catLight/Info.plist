@@ -22,6 +22,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>catLight usa o áudio que toca no Mac para fazer a luz acompanhar a música. O áudio é analisado na memória e nunca é gravado nem enviado.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>catLight talks directly to your lights on the local network to change their color and brightness.</string>
 	<key>NSPrincipalClass</key>

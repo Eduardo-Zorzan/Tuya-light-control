@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 import TuyaLocal
 
-/// Menu bar item (cat-bulb + status dot), the popover it toggles, and the right-click menu.
+/// Menu bar item (the cat-bulb, drawn in the light's colour), the popover it toggles, and the right-click menu.
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
     private let model: AppModel
@@ -60,6 +60,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         button.action = #selector(buttonClicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.setAccessibilityLabel("catLight")
+        // AppKit re-announces `effectiveAppearance` whenever the status item lays out (which setting the image
+        // triggers), so this fires far more often than the menu bar actually changes. `updateIcon` ignores
+        // calls that would draw the same icon, which breaks the set-image → layout → KVO → set-image loop.
         appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.updateIcon() }
         }
@@ -85,17 +88,29 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     @objc private func quitSelected() { actions.quit() }
 
-    /// Redraws the icon: glyph in the menu bar's label color, dot in the light color (gray when off or offline).
+    /// Redraws the icon: the cat in the light's colour, or in the menu bar's text colour when the light is off or offline.
+    /// Skips the redraw when nothing that affects the icon changed (see `configureButton`).
     func updateIcon() {
         guard let button = statusItem.button else { return }
         let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let glyph: NSColor = isDark ? .white : .black
-        let dot = model.indicatorColor.map {
+        let color = model.indicatorColor
+        let key = IconKey(color: color, isDark: isDark)
+        guard key != lastIconKey else { return }
+        lastIconKey = key
+        let tint = color.map {
             NSColor(srgbRed: CGFloat($0.r) / 255, green: CGFloat($0.g) / 255, blue: CGFloat($0.b) / 255, alpha: 1)
         }
-        button.image = StatusItemImage.make(glyph: glyph, dot: dot)
-        button.setAccessibilityValue(model.indicatorColor == nil ? "luz apagada ou offline" : "luz acesa")
+        button.image = StatusItemImage.make(tint: tint, lightMenuBar: !isDark)
+        button.setAccessibilityValue(color == nil ? "luz apagada ou offline" : "luz acesa")
     }
+
+    /// Everything the icon is drawn from; the icon is only redrawn when this changes.
+    private struct IconKey: Equatable {
+        let color: TuyaLocal.RGBColor?
+        let isDark: Bool
+    }
+
+    private var lastIconKey: IconKey?
 
     private func observeModel() {
         withObservationTracking {

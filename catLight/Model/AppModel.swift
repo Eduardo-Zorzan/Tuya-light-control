@@ -27,6 +27,8 @@ final class AppModel {
     private var heldReports: [String: DPMap] = [:]
     /// Exact hex the user last typed/picked: Tuya stores whole-degree hues, so it cannot be rebuilt from the light's state.
     private var picked: (hex: String, h: Int, s: Int)?
+    /// The Modo Música card's status: `nil` when the mode is off. `.permissionNeeded` leaves the lights alone.
+    private(set) var musicMode: MusicModeStatus?
 
     // MARK: Dependencies
 
@@ -37,16 +39,29 @@ final class AppModel {
     @ObservationIgnored private var outbox: AsyncStream<(DPMap, String)>.Continuation?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let persistDelay: Duration
+    @ObservationIgnored var music: MusicModeController?
+    @ObservationIgnored private var musicLeadTask: Task<Void, Never>?
     /// Fired once when the first light is added (used to turn launch at login on by default).
     @ObservationIgnored var onSetupCompleted: (() -> Void)?
 
-    init(registry: DeviceRegistry, manager: any DeviceControlling, persistDelay: Duration = .seconds(1)) {
+    init(
+        registry: DeviceRegistry,
+        manager: any DeviceControlling,
+        persistDelay: Duration = .seconds(1),
+        musicSource: @escaping MusicModeController.SourceFactory = { SystemAudioTap(ring: $0) },
+        musicClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.registry = registry
         self.manager = manager
         self.persistDelay = persistDelay
         reloadFromRegistry()
         // Show the last known state immediately, marked as not current until the light connects.
         states = registry.config.lastKnownState
+        music = MusicModeController(
+            makeSource: musicSource,
+            clock: musicClock,
+            apply: { [weak self] hsv in self?.applyMusicFrame(hsv) },
+            onStatus: { [weak self] status in self?.musicMode = status })
     }
 
     // MARK: Lifecycle
@@ -68,6 +83,9 @@ final class AppModel {
     }
 
     func shutdown() async {
+        musicLeadTask?.cancel()
+        music?.stop()
+        musicMode = nil
         consumeTask?.cancel()
         outbox?.finish()
         outboxTask?.cancel()
@@ -142,7 +160,7 @@ final class AppModel {
     /// The scene matching the current state, if any (so any other change clears the highlight).
     var activeSceneID: String? {
         let state = displayState
-        guard state.power else { return nil }
+        guard state.power, !isMusicModeOn else { return nil }
         let codec = codec(for: targetIDs.first ?? "")
         return LightScene.all.first { Self.matches($0, state: state, codec: codec) }?.id
     }
@@ -171,6 +189,84 @@ final class AppModel {
     func setPreset(_ preset: TemperaturePreset) { setTemperature(kelvin: preset.kelvin) }
     func setMode(_ mode: LightMode) { send { intents, state in intents.mode(mode, state: state) } }
     func applyScene(_ scene: LightScene) { send { intents, state in intents.scene(scene, state: state) } }
+
+    // MARK: Intents — music mode
+
+    /// True while the lights follow the music (the card is highlighted).
+    var isMusicModeOn: Bool { musicMode != nil && musicMode != .permissionNeeded }
+
+    /// Starts the mode when it is off (or waiting for permission), and stops it when it is on.
+    func toggleMusicMode() {
+        if isMusicModeOn {
+            stopMusicMode()
+        } else {
+            startMusicMode()
+        }
+    }
+
+    private func startMusicMode() {
+        guard let music, !targetIDs.isEmpty else { return }
+        do {
+            try music.start(baseBrightness: Double(displayState.brightnessPercent), current: displayState.hsv)
+        } catch {
+            // Capture is refused: the lights stay as they are.
+            NSLog("catLight spike: music mode capture failed: %@", "\(error)")  // SPIKE LOG, remove after task 1.2
+            musicMode = error == .permissionDenied ? .permissionNeeded : nil
+            return
+        }
+        musicMode = .detecting
+        // Power the lights on, so the colour changes are visible from the start.
+        sendRaw { intents, state in state.power ? [:] : intents.power(true) }
+        startLeadTracking()
+    }
+
+    /// Stops the mode. Writes the last colour once when `writeFinalColour` is set, so the lights keep it.
+    func stopMusicMode(writeFinalColour: Bool = true) {
+        guard let music else { return }
+        musicLeadTask?.cancel()
+        let last = music.stop()
+        musicMode = nil
+        if writeFinalColour, let last {
+            sendRaw { intents, state in intents.color(last, state: state) }
+        }
+    }
+
+    /// Keeps the beat lead at the slowest target light's measured send-to-ack time (every light must land on the beat).
+    private func startLeadTracking() {
+        musicLeadTask?.cancel()
+        musicLeadTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshMusicLead()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func refreshMusicLead() async {
+        var estimates: [Duration] = []
+        for id in targetIDs {
+            if let estimate = await manager.sendAckEstimate(for: id) { estimates.append(estimate) }
+        }
+        guard let slowest = estimates.max() else { return }
+        let parts = slowest.components
+        music?.setLead(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+    }
+
+    /// One frame from the music mode: the same colour to every target light, without saving the config.
+    func applyMusicFrame(_ hsv: HSV) {
+        let ids = targetIDs
+        for id in ids {
+            let codec = codec(for: id)
+            let state = states[id] ?? LightState()
+            let patch = LightIntents(codec: codec).color(hsv, state: state)
+            states[id] = codec.decode(patch, over: state)
+            outbox?.yield((patch, id))
+        }
+        if selection == .all, let first = ids.first { allLightsState = states[first] }
+    }
+
+    /// Opens Privacy & Security, where the audio capture permission is granted.
+    func openAudioPrivacySettings() { MusicSettings.openAudioCapturePrivacy() }
 
     // MARK: Intents — favorites
 
@@ -284,7 +380,10 @@ final class AppModel {
     // MARK: System events
 
     func popoverWillShow() { Task { await manager.refreshAll() } }
-    func systemDidWake() { Task { await manager.reconnectAll() } }
+    func systemDidWake() {
+        Task { await manager.reconnectAll() }
+        if isMusicModeOn { music?.restartCapture() }
+    }
     func networkDidChange() { Task { await manager.reconnectAll() } }
 
     // MARK: Updates
@@ -327,7 +426,13 @@ final class AppModel {
     }
 
     /// Builds one patch per target light from its own profile/state, updates the display optimistically and queues delivery.
+    /// Every user change ends the music mode first, then applies as usual.
     private func send(_ build: (LightIntents, LightState) -> DPMap) {
+        if musicMode != nil { stopMusicMode(writeFinalColour: false) }
+        sendRaw(build)
+    }
+
+    private func sendRaw(_ build: (LightIntents, LightState) -> DPMap) {
         let ids = targetIDs
         guard !ids.isEmpty else { return }
         for id in ids {

@@ -22,9 +22,11 @@ struct Harness {
     let manager: FakeManager
     let url: URL
 
-    static func make(lights: [(String, String)] = [("a", "Fita LED Mesa")], seed: ((inout AppConfig) -> Void)? = nil, start: Bool = true)
-        async throws -> Harness
-    {
+    static func make(
+        lights: [(String, String)] = [("a", "Fita LED Mesa")], seed: ((inout AppConfig) -> Void)? = nil, start: Bool = true,
+        musicSource: @escaping MusicModeController.SourceFactory = { FakeAudioSource(ring: $0) },
+        musicClock: @escaping () -> TimeInterval = { 0 }
+    ) async throws -> Harness {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("catlight-\(UUID().uuidString)/config.json")
         let store = ConfigStore(fileURL: url)
         if let seed {
@@ -36,7 +38,8 @@ struct Harness {
         let secrets = InMemorySecretStore()
         let registry = DeviceRegistry(store: store, secrets: secrets, manager: manager)
         for (id, name) in lights { try await registry.add(LightDraft(name: name, deviceID: id, localKey: "0123456789abcdef")) }
-        let model = AppModel(registry: registry, manager: manager, persistDelay: .milliseconds(20))
+        let model = AppModel(
+            registry: registry, manager: manager, persistDelay: .milliseconds(20), musicSource: musicSource, musicClock: musicClock)
         if start { await model.start() }
         return Harness(model: model, registry: registry, manager: manager, url: url)
     }

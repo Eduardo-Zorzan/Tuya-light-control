@@ -83,14 +83,18 @@ struct SnapshotTests {
         try render("rede-local", RootView(model: h.model))
     }
 
-    @Test func menuBarIcons() throws {
-        let image = StatusItemImage.make(glyph: .white, dot: NSColor(srgbRed: 1, green: 0.62, blue: 0.04, alpha: 1))
-        let gray = StatusItemImage.make(glyph: .white, dot: nil)
-        let view = HStack(spacing: 20) {
-            Image(nsImage: image).scaleEffect(6)
-            Image(nsImage: gray).scaleEffect(6)
+    @Test func musicCardStatuses() throws {
+        let statuses: [(String, MusicModeStatus?)] = [
+            ("off", nil), ("detecting", .detecting), ("playing", .playing(bpm: 120)),
+            ("waiting", .waiting), ("permission", .permissionNeeded),
+        ]
+        let view = HStack(alignment: .top, spacing: 8) {
+            ForEach(0..<statuses.count, id: \.self) { index in
+                MusicCard(status: statuses[index].1, toggle: {}, openSettings: {})
+                    .frame(width: 150)
+            }
         }
-        .padding(60).background(Color(white: 0.15))
-        try render("menubar-icons", view.frame(width: 356))
+        .padding(16)
+        try render("modo-musica", view.frame(width: 860))
     }
 }

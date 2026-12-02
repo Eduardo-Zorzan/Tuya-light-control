@@ -31,6 +31,12 @@ public actor DeviceConnection {
     private(set) public var status: ConnectionStatus = .idle
     private(set) public var reported = ReportedState()
 
+    /// Smoothed time from sending a CONTROL frame to its acknowledgement (an EMA over `setDPs` calls).
+    /// `nil` until the first acknowledged send. The music mode uses it to pick its beat lead.
+    public var sendAckEstimate: Duration? { ackEstimateSeconds.map { .seconds($0) } }
+    static let ackSmoothing = 0.2
+    private var ackEstimateSeconds: Double?
+
     private var backoff: Backoff
     private var runTask: Task<Void, Never>?
     private var attemptTask: Task<(client: TuyaClient, version: TuyaVersion, dps: DPMap), Error>?
@@ -267,7 +273,8 @@ public actor DeviceConnection {
             }
             guard !desired.isEmpty else { continue }
             let snapshot = desired
-            lastSend = now()
+            let sentAt = now()
+            lastSend = sentAt
             do {
                 try await client.setDPs(snapshot.mapValues(\.value))
             } catch {
@@ -275,11 +282,21 @@ public actor DeviceConnection {
                 noteSendFailure()
                 throw error
             }
+            recordAck(now() - sentAt)
             lastActivity = now()
             unconfirmedFailures = 0
             for (key, sent) in snapshot where desired[key]?.seq == sent.seq { desired[key] = nil }
             merge(snapshot.mapValues(\.value))
             if desired.isEmpty { eventContinuation.yield(.applied) }
+        }
+    }
+
+    private func recordAck(_ duration: Duration) {
+        let sample = max(0, duration.timeInterval)
+        if let estimate = ackEstimateSeconds {
+            ackEstimateSeconds = estimate + Self.ackSmoothing * (sample - estimate)
+        } else {
+            ackEstimateSeconds = sample
         }
     }
 

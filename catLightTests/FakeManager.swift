@@ -29,4 +29,7 @@ actor FakeManager: DeviceControlling {
     func reconnectAll() { reconnectAllCount += 1 }
     func refreshAll() { refreshAllCount += 1 }
     func shutdown() { shutdownCount += 1 }
+    private(set) var ackEstimate: Duration?
+    func setAckEstimate(_ estimate: Duration?) { ackEstimate = estimate }
+    func sendAckEstimate(for deviceID: String) -> Duration? { ackEstimate }
 }

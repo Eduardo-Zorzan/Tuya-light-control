@@ -390,6 +390,34 @@ struct DeviceConnectionTests {
         await conn.shutdown()
     }
 
+    // MARK: 3.2 send-to-ack estimate
+
+    /// Uses the real clock: the fake device delays its ack in real time, so the measured send-to-ack durations are real.
+    @Test func delayedAckRaisesSendAckEstimate() async throws {
+        let device = FakeTuyaDevice(version: .v33)
+        try await device.start()
+        defer { device.stop() }
+        let conn = DeviceConnection(configuration: makeConfig(device), timing: fastTiming())
+        await conn.start()
+        #expect(await waitUntil { device.readyConnections == 1 })
+        #expect(await conn.sendAckEstimate == nil)
+
+        await conn.setDesired([22: .int(100)])
+        await settle()
+        let fast = try #require(await conn.sendAckEstimate)
+
+        device.behavior.ackDelay = .milliseconds(150)
+        for step in 0..<8 {
+            await conn.setDesired([22: .int(200 + step)])
+            await settle(300)
+        }
+        let slow = try #require(await conn.sendAckEstimate)
+        #expect(slow > fast)
+        #expect(slow >= .milliseconds(100))
+        #expect(device.controls.count == 9)
+        await conn.shutdown()
+    }
+
     @Test func shutdownSendsNothingAndClosesTheSocket() async throws {
         let device = FakeTuyaDevice(version: .v33)
         try await device.start()

@@ -1,0 +1,5 @@
+version: 2
+secret:
+  ignored_paths:
+    # HMAC test vectors computed from placeholder secrets, not real credentials
+    - catLightTests/CloudVectors.swift

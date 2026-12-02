@@ -12,6 +12,8 @@ protocol DeviceControlling: Sendable {
     func reconnectAll() async
     func refreshAll() async
     func shutdown() async
+    /// Smoothed send-to-ack time of one light, `nil` until it has acknowledged a change.
+    func sendAckEstimate(for deviceID: String) async -> Duration?
 }
 
 extension DeviceManager: DeviceControlling {
