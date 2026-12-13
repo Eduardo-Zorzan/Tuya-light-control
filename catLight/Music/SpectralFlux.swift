@@ -50,7 +50,13 @@ final class SpectralFlux {
         previous.deallocate()
     }
 
-    /// Flux between the previous window and this one. `samples` must hold `windowSize` values.
+    /// Magnitudes of the most recent 1024-point FFT (`bins` = 512 values, valid until the next `flux(of:)` call).
+    var magnitudes: UnsafeBufferPointer<Float> {
+        UnsafeBufferPointer(start: levels, count: Self.bins)
+    }
+
+    /// Runs the 1024-point FFT once, updates `magnitudes`, and returns the spectral flux from the previous window.
+    /// `samples` must hold `windowSize` values.
     func flux(of samples: UnsafePointer<Float>) -> Float {
         let n = vDSP_Length(Self.windowSize)
         vDSP_vmul(samples, 1, window, 1, windowed, 1, n)
@@ -60,10 +66,14 @@ final class SpectralFlux {
         }
         vDSP_fft_zrip(setup, &split, 1, log2Size, FFTDirection(kFFTDirection_Forward))
         vDSP_zvabs(&split, 1, levels, 1, vDSP_Length(Self.bins))
+        return flux(from: magnitudes)
+    }
 
+    /// Half-wave-rectified log-compressed spectral flux from precomputed FFT magnitudes (`bins` values).
+    func flux(from mags: UnsafeBufferPointer<Float>) -> Float {
         var flux: Float = 0
         for k in 0..<Self.bins {
-            let level = logf(1 + Self.compression * levels[k])
+            let level = logf(1 + Self.compression * mags[k])
             let rise = level - previous[k]
             if rise > 0 { flux += rise }
             previous[k] = level

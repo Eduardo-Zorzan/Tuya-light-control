@@ -29,6 +29,9 @@ final class AppModel {
     private var picked: (hex: String, h: Int, s: Int)?
     /// The Modo Música card's status: `nil` when the mode is off. `.permissionNeeded` leaves the lights alone.
     private(set) var musicMode: MusicModeStatus?
+    private(set) var isMoodTuningOpen = false
+    private var moodTuningViewModel: MoodTuningViewModel?
+    private var moodTuningWindow: MoodTuningWindowController?
 
     // MARK: Dependencies
 
@@ -61,7 +64,13 @@ final class AppModel {
             makeSource: musicSource,
             clock: musicClock,
             apply: { [weak self] hsv in self?.applyMusicFrame(hsv) },
-            onStatus: { [weak self] status in self?.musicMode = status })
+            onStatus: { [weak self] status in
+                self?.musicMode = status
+                self?.moodTuningViewModel?.musicStatus = status
+            },
+            onMoodUpdate: { [weak self] mood in
+                self?.moodTuningViewModel?.currentMood = mood
+            })
     }
 
     // MARK: Lifecycle
@@ -226,9 +235,31 @@ final class AppModel {
         musicLeadTask?.cancel()
         let last = music.stop()
         musicMode = nil
+        moodTuningViewModel?.musicStatus = nil
+        moodTuningViewModel?.currentMood = nil
         if writeFinalColour, let last {
             sendRaw { intents, state in intents.color(last, state: state) }
         }
+    }
+
+    /// Opens (and focuses) the standalone mood tuning window while music mode is on.
+    func openMoodTuningWindow() {
+        guard isMusicModeOn, let music else { return }
+        let vm = moodTuningViewModel ?? MoodTuningViewModel(controller: music)
+        vm.musicStatus = musicMode
+        vm.currentMood = music.currentMood
+        vm.refresh()
+        moodTuningViewModel = vm
+        let win =
+            moodTuningWindow
+            ?? MoodTuningWindowController { [weak self] in
+                self?.isMoodTuningOpen = false
+                self?.music?.setTuningWindowOpen(false)
+            }
+        moodTuningWindow = win
+        isMoodTuningOpen = true
+        music.setTuningWindowOpen(true)
+        win.show(viewModel: vm)
     }
 
     /// Keeps the beat lead at the slowest target light's measured send-to-ack time (every light must land on the beat).

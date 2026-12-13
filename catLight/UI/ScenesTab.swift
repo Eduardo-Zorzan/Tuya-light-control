@@ -16,7 +16,8 @@ struct ScenesTab: View {
                 MusicCard(
                     status: model.musicMode,
                     toggle: { model.toggleMusicMode() },
-                    openSettings: { model.openAudioPrivacySettings() })
+                    openSettings: { model.openAudioPrivacySettings() },
+                    openTuning: { model.openMoodTuningWindow() })
             }
         }
     }
@@ -27,6 +28,7 @@ struct MusicCard: View {
     let status: MusicModeStatus?
     let toggle: () -> Void
     let openSettings: () -> Void
+    var openTuning: (() -> Void)? = nil
     @State private var hovering = false
 
     private let accent = Color(red: 0.98, green: 0.36, blue: 0.62)
@@ -58,6 +60,10 @@ struct MusicCard: View {
             if status == .permissionNeeded {
                 Button("Abrir Ajustes", action: openSettings)
                     .buttonStyle(PillButtonStyle(prominent: true))
+                    .padding(.top, 6)
+            } else if on, let openTuning {
+                Button("Ajustar", action: openTuning)
+                    .buttonStyle(PillButtonStyle(prominent: false))
                     .padding(.top, 6)
             }
         }

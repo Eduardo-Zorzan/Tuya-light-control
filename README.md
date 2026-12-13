@@ -57,7 +57,14 @@ xcodebuild -project catLight.xcodeproj -scheme catLight test
 The **Modo Música** card in the Cenas tab makes the selected lights follow the audio playing on the Mac,
 whatever app plays it. The first time you start it, macOS asks for permission to capture audio from
 other apps (System Settings › Privacy & Security). If you deny it, the card shows a button that opens
-that pane. The audio is analyzed in memory only: nothing is recorded, stored or sent anywhere.
+that pane. The audio is analyzed in memory only: nothing is recorded, stored or sent anywhere (the only
+optional audio-derived data is feature vectors when you explicitly mark moments in the tuning window).
+
+Colors are driven by the song's estimated **mood** (arousal and valence) through `MoodPalette` (amber/gold
+for calm-bright, magenta/pink for energetic-bright, teal/blue for calm-dark, red/crimson for energetic-dark),
+while tempo sets change timing (`MusicBands`). Brightness swing scales with arousal, and `EnergyTracker`
+detects builds, drops and breakdowns. All tunable feature weights, energy thresholds and smoothing constants
+live in `catLight/Music/MoodTuning.swift` (`MoodTuning`).
 
 ## Running the app
 

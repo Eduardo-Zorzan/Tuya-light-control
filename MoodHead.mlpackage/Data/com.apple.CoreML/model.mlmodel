@@ -1,0 +1,265 @@
+’
+
+	embedding*	
+È €R
+mood
+*
+ €¢à
+.catLight personal mood head (arousal, valence)¢4
+#com.github.apple.coremltools.sourcetorch==2.15.0¢+
+catLight.mood.embeddingIdmsd-musicnn-v1¢ 
+catLight.mood.schemaVersion1¢:
+,com.github.apple.coremltools.conversion_date
+2026-12-02¢:
++com.github.apple.coremltools.source_dialectTorchScript¢+
+$com.github.apple.coremltools.version9.0²ëý
+mainô
+ 
+	embedding
+
+
+ÈCoreML7Æ
+CoreML7ºmood˜
+const&
+_inversed_input_1_y_0
+
+È*:
+val3
+
+È*"
+@model_path/weights/weight.bin@*+
+name#
+
+"
+_inversed_input_1_y_0Œ
+mul
+x
+
+	embedding
+y
+
+_inversed_input_1_y_0(
+_inversed_input_1
+
+
+È*'
+name
+
+"
+_inversed_input_1†
+const)
+!_inversed_input_1_to_fp16_dtype_0
+*
+val
+
+
+"
+fp16*7
+name/
+'
+%"#
+!_inversed_input_1_to_fp16_dtype_0£
+const+
+net_0_weight_to_fp16
+
+
+ 
+È*A
+val:
+
+
+ 
+È*#
+@model_path/weights/weight.binÀ**
+name"
+
+"
+net_0_weight_to_fp16‘
+const"
+net_0_bias_to_fp16
+
+
+
+ *:
+val3
+
+
+
+ *#
+@model_path/weights/weight.bin€l*(
+name 
+
+"
+net_0_bias_to_fp16¢
+cast.
+dtype%
+#
+!_inversed_input_1_to_fp16_dtype_0
+x
+
+_inversed_input_10
+_inversed_input_1_to_fp16
+
+
+
+È*
+name
+
+
+"
+cast_3Ä
+linear"
+x
+
+_inversed_input_1_to_fp16"
+weight
+
+net_0_weight_to_fp16
+bias
+
+net_0_bias_to_fp16(
+linear_0_cast_fp16
+
+
+
+ *(
+name 
+
+"
+linear_0_cast_fp16u
+relu
+x
+
+linear_0_cast_fp16'
+input_5_cast_fp16
+
+
+
+ *'
+name
+
+"
+input_5_cast_fp16¡
+const*
+net_3_weight_to_fp16
+
+
+
+ *@
+val9
+
+
+
+ *#
+@model_path/weights/weight.bin€m**
+name"
+
+"
+net_3_weight_to_fp16x
+const"
+net_3_bias_to_fp16
+
+
+
+*!
+val
+
+
+
+
+
+:
+|4»**(
+name 
+
+"
+net_3_bias_to_fp16¼
+linear
+x
+
+input_5_cast_fp16"
+weight
+
+net_3_weight_to_fp16
+bias
+
+net_3_bias_to_fp16(
+linear_1_cast_fp16
+
+
+
+*(
+name 
+
+"
+linear_1_cast_fp16r
+tanh
+x
+
+linear_1_cast_fp16&
+var_20_cast_fp16
+
+
+
+*%
+name
+
+"
+op_20_cast_fp16ƒ
+const(
+ var_20_cast_fp16_to_fp32_dtype_0
+*
+val
+
+
+"
+fp32*5
+name-
+%
+#"!
+op_20_cast_fp16_to_fp32_dtype_0Š
+cast-
+dtype$
+"
+ var_20_cast_fp16_to_fp32_dtype_0
+x
+
+var_20_cast_fp16
+mood
+
+
+*
+name
+
+
+"
+cast_2"æ
+	buildInfoØ"
+
+
+Å"Â
+6
+!
+
+"
+coremltools-version
+	
+"
+9.0
+A
+)
+!
+"
+coremltools-component-torch
+
+
+"
+2.15.0
+E
+(
+ 
+"
+coremltools-source-dialect
+
+"
+TorchScript

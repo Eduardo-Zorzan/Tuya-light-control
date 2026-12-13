@@ -40,8 +40,7 @@ struct MusicEngine {
     static let bandHoldSeconds = 4.0
     static let detectingIntervalSeconds = 4.0
     static let silentDimming = 0.8
-    /// Brightness moves this many points either side of the base level, driven by loudness.
-    static let brightnessSwing = 15.0
+    static let paletteGlideThresholdDegrees = 40.0
     static let brightnessRange = 10.0...100.0
     static let defaultLead = 0.06
     static let leadRange = 0.02...0.3
@@ -66,15 +65,23 @@ struct MusicEngine {
     private(set) var nextChangeTime: TimeInterval?
     /// Index into `MusicBands.table` while a tempo is known.
     private(set) var bandIndex: Int?
+    /// Latest mood estimate ingested from frames (`nil` until estimated).
+    private(set) var currentMood: Mood?
+    /// Active palette derived from `currentMood` (defaults to calm-bright).
+    private(set) var currentPalette: MoodPalette = MoodPalette.palette(for: .calmBright)
 
     private let baseBrightness: Double
     private var rng: SplitMix64
     private var fade: Fade
     /// The colour picked most recently (the target of the current or upcoming interval).
     private(set) var lastColour: Colour
+    private var intervalPalette: MoodPalette = MoodPalette.palette(for: .calmBright)
     private var candidate: (index: Int, since: TimeInterval)?
     private var grid: Grid?
     private var loudness = 0.5
+    private var energyEvent: EnergyEvent = .none
+    private var pendingDropSnap = false
+    private var dropPeakUntil: TimeInterval = -1
     private var held: (colour: Colour, brightness: Double)?
     private var lastBrightness: Double
 
@@ -96,6 +103,12 @@ struct MusicEngine {
         lead = min(Self.leadRange.upperBound, max(Self.leadRange.lowerBound, seconds))
     }
 
+    /// Brightness swing around `baseBrightness`, scaled by arousal: ±5 at −1 to ±30 at +1.
+    var brightnessSwing: Double {
+        let arousal = currentMood?.arousal ?? 0.0
+        return 5.0 + 25.0 * (arousal + 1.0) / 2.0
+    }
+
     // MARK: Inputs
 
     mutating func ingest(_ frame: AnalysisFrame) {
@@ -109,6 +122,32 @@ struct MusicEngine {
             self.held = nil
             fade = Fade(start: now, end: now, from: held.colour, to: held.colour)
             nextChangeTime = nil
+        }
+
+        // Update mood and palette
+        if let mood = frame.mood {
+            currentMood = mood
+            let nextPalette = MoodPalette.palette(for: mood)
+            let hueShift = Self.circularDistance(nextPalette.hueCenter, intervalPalette.hueCenter)
+            let anchorChanged = nextPalette.dominantAnchor != intervalPalette.dominantAnchor
+            currentPalette = nextPalette
+            if (hueShift > Self.paletteGlideThresholdDegrees || anchorChanged) && frame.energyEvent != .drop {
+                startGlide(to: nextPalette, at: now)
+            }
+        }
+
+        energyEvent = frame.energyEvent
+        if frame.energyEvent == .drop {
+            pendingDropSnap = true
+            // Plan snap on the next beat immediately (interrupting any glide)
+            if let grid {
+                let beats = ((now - grid.anchor) / grid.period).rounded(.up)
+                var beatTime = grid.anchor + beats * grid.period
+                if beatTime < now { beatTime += grid.period }
+                nextChangeTime = beatTime
+            } else {
+                nextChangeTime = now
+            }
         }
 
         guard let tempo = frame.tempoBPM else {
@@ -157,23 +196,43 @@ struct MusicEngine {
             shown = held.colour
             brightness = held.brightness
         } else {
-            shown = colour(at: target)
-            brightness = min(
-                Self.brightnessRange.upperBound,
-                max(Self.brightnessRange.lowerBound, baseBrightness + (loudness - 0.5) * 2 * Self.brightnessSwing))
+            var baseShown = colour(at: target)
+            let swing = brightnessSwing
+            var b = baseBrightness + (loudness - 0.5) * 2.0 * swing
+
+            if target <= dropPeakUntil {
+                b = baseBrightness + swing
+            } else if case .build(let progress) = energyEvent {
+                let clampedP = min(1.0, max(0.0, progress))
+                let topSat = currentPalette.saturation.upperBound
+                baseShown.saturation = baseShown.saturation + (topSat - baseShown.saturation) * clampedP
+                b += (swing / 2.0) * clampedP
+            }
+
+            shown = baseShown
+            brightness = min(Self.brightnessRange.upperBound, max(Self.brightnessRange.lowerBound, b))
         }
         lastBrightness = brightness
         return HSV(
             h: Int(shown.hue.rounded()) % 360,
-            s: Int((shown.saturation * 1000).rounded()),
+            s: Int((min(1.0, max(0.0, shown.saturation)) * 1000).rounded()),
             v: Int((brightness * 10).rounded()))
     }
 
     // MARK: State changes
 
+    private mutating func startGlide(to palette: MoodPalette, at now: TimeInterval) {
+        let from = colour(at: now)
+        let target = pickColour(from: palette)
+        intervalPalette = palette
+        fade = Fade(start: now, end: now + Self.glideSeconds, from: from, to: target)
+        nextChangeTime = nil
+    }
+
     private mutating func switchBand(to index: Int, at now: TimeInterval) {
         let from = colour(at: now)
-        let target = pickColour(band: index)
+        let target = pickColour(from: currentPalette)
+        intervalPalette = currentPalette
         bandIndex = index
         candidate = nil
         fade = Fade(start: now, end: now + Self.glideSeconds, from: from, to: target)
@@ -190,6 +249,8 @@ struct MusicEngine {
         candidate = nil
         grid = nil
         nextChangeTime = nil
+        pendingDropSnap = false
+        energyEvent = .none
     }
 
     /// The first change at or after `from`, on a beat that starts a colour interval. Changes never start during a glide.
@@ -203,7 +264,8 @@ struct MusicEngine {
             nextChangeTime = nil
             return
         }
-        let beatsPerColour = Double(MusicBands.table[bandIndex].beatsPerColor)
+        let baseBeats = MusicBands.table[bandIndex].beatsPerColor
+        let beatsPerColour = Double(energyEvent == .breakdown ? max(4, baseBeats) : baseBeats)
         var beats = ((earliest - grid.anchor) / grid.period).rounded(.up)
         beats = (beats / beatsPerColour).rounded(.up) * beatsPerColour
         var change = grid.anchor + beats * grid.period
@@ -214,17 +276,42 @@ struct MusicEngine {
     /// Starts the colour change planned at `time`.
     private mutating func commitChange(at time: TimeInterval) {
         let from = colour(at: time)
+
+        if pendingDropSnap {
+            pendingDropSnap = false
+            let valence = currentMood?.valence ?? 0.0
+            let energeticPalette = MoodPalette.palette(for: Mood(arousal: 1.0, valence: valence))
+            var target = pickColour(from: energeticPalette)
+            target.saturation = energeticPalette.saturation.upperBound
+            intervalPalette = energeticPalette
+            // Snap immediately (zero fade) and hold peak brightness for one beat
+            fade = Fade(start: time, end: time, from: target, to: target)
+            let beatDuration = grid?.period ?? 0.5
+            dropPeakUntil = time + beatDuration
+            let interval: TimeInterval
+            if let bandIndex, let grid {
+                interval = Double(MusicBands.table[bandIndex].beatsPerColor) * grid.period
+            } else {
+                interval = Self.detectingIntervalSeconds
+            }
+            nextChangeTime = time + interval
+            return
+        }
+
         let interval: TimeInterval
         let fadeLength: TimeInterval
         if let bandIndex, let grid {
             let band = MusicBands.table[bandIndex]
-            interval = Double(band.beatsPerColor) * grid.period
-            fadeLength = interval * band.fadeFraction
+            let beats = energyEvent == .breakdown ? max(4, band.beatsPerColor) : band.beatsPerColor
+            let fadeFrac = energyEvent == .breakdown ? 1.0 : band.fadeFraction
+            interval = Double(beats) * grid.period
+            fadeLength = interval * fadeFrac
         } else {
             interval = Self.detectingIntervalSeconds
             fadeLength = interval
         }
-        let target = pickColour(band: bandIndex ?? 0)
+        let target = pickColour(from: currentPalette)
+        intervalPalette = currentPalette
         fade = Fade(start: time, end: time + fadeLength, from: from, to: target)
         nextChangeTime = time + interval
     }
@@ -240,16 +327,16 @@ struct MusicEngine {
             saturation: fade.from.saturation + (fade.to.saturation - fade.from.saturation) * f)
     }
 
-    /// A new colour from the band's hue and saturation ranges, at least the band's minimum hue step from the last one.
-    private mutating func pickColour(band index: Int) -> Colour {
-        let band = MusicBands.table[index]
+    /// A new colour from the palette's hue and saturation ranges, at least `minimumHueStep` from the last one.
+    private mutating func pickColour(from palette: MoodPalette) -> Colour {
+        let hues = palette.hues
         var hue = lastColour.hue
         for _ in 0..<32 {
-            let offset = Double.random(in: 0..<band.hueSpan, using: &rng)
-            hue = (band.hues.lowerBound + offset).truncatingRemainder(dividingBy: 360)
-            if Self.circularDistance(hue, lastColour.hue) >= band.minimumHueStep { break }
+            let offset = Double.random(in: 0..<palette.hueSpan, using: &rng)
+            hue = (hues.lowerBound + offset).truncatingRemainder(dividingBy: 360)
+            if Self.circularDistance(hue, lastColour.hue) >= palette.minimumHueStep { break }
         }
-        let colour = Colour(hue: hue, saturation: Double.random(in: band.saturation, using: &rng))
+        let colour = Colour(hue: hue, saturation: Double.random(in: palette.saturation, using: &rng))
         lastColour = colour
         return colour
     }

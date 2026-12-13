@@ -12,6 +12,39 @@ enum MusicModeStatus: Equatable, Sendable {
     case permissionNeeded
 }
 
+/// Which mood source drives the music palette.
+enum MoodSourceChoice: String, CaseIterable, Codable, Sendable {
+    case builtin
+    case personal
+
+    var displayName: String {
+        switch self {
+        case .builtin: "Integrado"
+        case .personal: "Meu modelo"
+        }
+    }
+}
+
+/// Thread-safe holder so `MusicModeController` can swap the active `MoodSource` on the live analysis task
+/// without interrupting audio capture or the tick loop.
+final class MoodSourceBox: MoodSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: any MoodSource
+
+    init(_ initial: any MoodSource) {
+        self.current = initial
+    }
+
+    func set(_ next: any MoodSource) {
+        lock.withLock { current = next }
+    }
+
+    func estimate(from snapshot: MoodFeatureSnapshot) -> Mood? {
+        let source = lock.withLock { current }
+        return source.estimate(from: snapshot)
+    }
+}
+
 /// Where the music comes from. `SystemAudioTap` is the real source; tests use a fake one.
 protocol MusicAudioSource: AnyObject {
     var ring: SampleRingBuffer { get }
@@ -23,26 +56,27 @@ protocol MusicAudioSource: AnyObject {
 extension SystemAudioTap: MusicAudioSource {}
 
 /// Runs the music mode: audio → analysis → engine → one colour per tick, handed to `apply`.
-///
-/// Two background loops do the work: the analysis reads the ring buffer every 20 ms, and the tick sends the
-/// engine's colour at 10 Hz and again at each planned colour change (which is `lead` ahead of the beat). Host
-/// time comes from `clock`; analysis times are shifted onto it with a smoothed offset.
 @MainActor
 final class MusicModeController {
     typealias SourceFactory = (SampleRingBuffer) -> MusicAudioSource
 
     static let tickSeconds = 0.1
     static let readSeconds = 0.02
-    /// Enough for about 0.7 s of audio at 44.1 kHz: the analysis reads every 20 ms.
     static let ringCapacity = 1 << 15
-    /// Smoothing for the analysis-to-host clock offset (the capture latency is roughly constant).
     static let offsetSmoothing = 0.05
+
+    private static let sourceChoiceKey = "catLight.music.moodSourceChoice"
+    private static let modelImportedAtKey = "catLight.music.personalModelImportedAt"
 
     private let makeSource: SourceFactory
     private let clock: () -> TimeInterval
     private let apply: (HSV) -> Void
     private let onStatus: (MusicModeStatus) -> Void
+    private let onMoodUpdate: ((Mood?) -> Void)?
     private let seed: () -> UInt64
+    private let defaults: UserDefaults
+    let modelURL: URL
+    let exampleStore: MoodExampleStore
 
     private var source: MusicAudioSource?
     private var ring: SampleRingBuffer?
@@ -51,24 +85,51 @@ final class MusicModeController {
     private var analysisTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
     private var lastStatus: MusicModeStatus?
-    /// The last colour handed to `apply`, so unchanged colours are not sent twice.
     private(set) var lastApplied: HSV?
+
+    private let moodSourceBox = MoodSourceBox(FeatureMood())
+    private(set) var embeddingProvider: EmbeddingProvider?
+    private(set) var personalModel: ModelMood?
+    private(set) var moodSourceChoice: MoodSourceChoice
+    private(set) var personalModelImportedAt: Date?
+    private(set) var modelFallbackMessage: String?
+    private(set) var isTuningWindowOpen = false
+
+    private(set) var currentMood: Mood?
+    private(set) var lastFeatureSnapshot: MoodFeatureSnapshot?
+    private(set) var lastBuiltinMood: Mood?
 
     init(
         makeSource: @escaping SourceFactory,
         clock: @escaping () -> TimeInterval,
         apply: @escaping (HSV) -> Void,
         onStatus: @escaping (MusicModeStatus) -> Void,
-        seed: @escaping () -> UInt64 = { UInt64.random(in: .min ... .max) }
+        onMoodUpdate: ((Mood?) -> Void)? = nil,
+        seed: @escaping () -> UInt64 = { UInt64.random(in: .min ... .max) },
+        defaults: UserDefaults = .standard,
+        modelURL: URL = MoodExampleStore.defaultModelURL(),
+        exampleStore: MoodExampleStore = MoodExampleStore()
     ) {
         self.makeSource = makeSource
         self.clock = clock
         self.apply = apply
         self.onStatus = onStatus
+        self.onMoodUpdate = onMoodUpdate
         self.seed = seed
+        self.defaults = defaults
+        self.modelURL = modelURL
+        self.exampleStore = exampleStore
+
+        let rawChoice = defaults.string(forKey: Self.sourceChoiceKey)
+        self.moodSourceChoice = rawChoice.flatMap(MoodSourceChoice.init(rawValue:)) ?? .builtin
+        self.personalModelImportedAt = defaults.object(forKey: Self.modelImportedAtKey) as? Date
     }
 
     var isRunning: Bool { source != nil }
+
+    var hasPersonalModel: Bool {
+        FileManager.default.fileExists(atPath: modelURL.path)
+    }
 
     /// Starts capture and the loops. Throws (and leaves nothing running) when capture cannot start.
     func start(baseBrightness: Double, current: HSV) throws(SystemAudioTap.Failure) {
@@ -82,6 +143,11 @@ final class MusicModeController {
         offset = nil
         lastApplied = nil
         lastStatus = nil
+        currentMood = nil
+
+        let provider = EmbeddingProvider(sampleRate: source.sampleRate)
+        self.embeddingProvider = provider
+        configureMoodSource()
         startLoops(ring: ring, sampleRate: source.sampleRate)
         publishStatus()
     }
@@ -99,6 +165,9 @@ final class MusicModeController {
         engine = nil
         offset = nil
         lastStatus = nil
+        currentMood = nil
+        embeddingProvider?.isActive = false
+        embeddingProvider = nil
         let last = lastApplied
         lastApplied = nil
         return last
@@ -124,11 +193,69 @@ final class MusicModeController {
         startAnalysis(ring: ring, sampleRate: source.sampleRate)
     }
 
+    // MARK: Mood source & tuning
+
+    func setMoodSource(_ choice: MoodSourceChoice) {
+        moodSourceChoice = choice
+        defaults.set(choice.rawValue, forKey: Self.sourceChoiceKey)
+        configureMoodSource()
+    }
+
+    func setTuningWindowOpen(_ open: Bool) {
+        isTuningWindowOpen = open
+        updateEmbeddingActive()
+    }
+
+    func importPersonalModel(from sourceURL: URL) throws(ModelMood.LoadError) {
+        try ModelMood.importModel(from: sourceURL, to: modelURL)
+        let now = Date()
+        personalModelImportedAt = now
+        defaults.set(now, forKey: Self.modelImportedAtKey)
+        modelFallbackMessage = nil
+        configureMoodSource()
+    }
+
+    private func configureMoodSource() {
+        if moodSourceChoice == .personal {
+            let loaded = ModelMood(compiledModelURL: modelURL, embeddingProvider: embeddingProvider)
+            if loaded.isUsingFallback {
+                personalModel = nil
+                modelFallbackMessage = loaded.fallbackReason ?? "Modelo pessoal indisponível; usando o integrado."
+                moodSourceBox.set(FeatureMood())
+            } else {
+                personalModel = loaded
+                modelFallbackMessage = nil
+                moodSourceBox.set(loaded)
+            }
+        } else {
+            // Keep personalModel loaded if file exists so comparison can evaluate it
+            if hasPersonalModel && personalModel == nil {
+                let loaded = ModelMood(compiledModelURL: modelURL, embeddingProvider: embeddingProvider)
+                personalModel = loaded.isUsingFallback ? nil : loaded
+            }
+            modelFallbackMessage = nil
+            moodSourceBox.set(FeatureMood())
+        }
+        updateEmbeddingActive()
+    }
+
+    private func updateEmbeddingActive() {
+        let needsEmbedding = (moodSourceChoice == .personal && personalModel != nil) || isTuningWindowOpen
+        embeddingProvider?.isActive = needsEmbedding
+    }
+
     // MARK: Inputs
 
     /// Frames from the analysis, on the analysis timeline. Shifted onto host time before the engine sees them.
-    func receive(_ frames: [AnalysisFrame]) {
+    func receive(
+        _ frames: [AnalysisFrame],
+        snapshot: MoodFeatureSnapshot? = nil,
+        builtinMood: Mood? = nil
+    ) {
         guard engine != nil else { return }
+        if let snapshot { lastFeatureSnapshot = snapshot }
+        if let builtinMood { lastBuiltinMood = builtinMood }
+
         for frame in frames {
             let sample = clock() - frame.time
             offset = offset.map { $0 + Self.offsetSmoothing * (sample - $0) } ?? sample
@@ -139,20 +266,26 @@ final class MusicModeController {
                     tempoBPM: frame.tempoBPM,
                     nextBeatTime: frame.nextBeatTime.map { $0 + offset },
                     loudness: frame.loudness,
-                    isSilent: frame.isSilent))
+                    isSilent: frame.isSilent,
+                    mood: frame.mood,
+                    energyEvent: frame.energyEvent))
+            if let mood = frame.mood {
+                currentMood = mood
+                onMoodUpdate?(mood)
+            } else if frame.isSilent {
+                currentMood = nil
+                onMoodUpdate?(nil)
+            }
         }
         publishStatus()
     }
 
-    /// How far ahead of each beat the colour is sent (see `MusicEngine.setLead`). Kept until the mode stops.
     func setLead(_ seconds: TimeInterval) {
         engine?.setLead(seconds)
     }
 
-    /// The lead in use right now, or `nil` while the mode is off.
     var lead: TimeInterval? { engine?.lead }
 
-    /// One tick: sends the colour for now (if it changed) and returns when the next tick is due.
     @discardableResult
     func tick() -> TimeInterval? {
         guard var engine else { return nil }
@@ -183,15 +316,24 @@ final class MusicModeController {
 
     private func startAnalysis(ring: SampleRingBuffer, sampleRate: Double) {
         analysisTask?.cancel()
+        let box = self.moodSourceBox
+        let provider = self.embeddingProvider
         analysisTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var analyzer = AudioAnalyzer(sampleRate: sampleRate)
+            var analyzer = AudioAnalyzer(sampleRate: sampleRate, moodSource: box)
+            let builtin = FeatureMood()
             var scratch = [Float](repeating: 0, count: 4096)
             while !Task.isCancelled {
                 let read = scratch.withUnsafeMutableBufferPointer { ring.read(into: $0) }
                 if read.count > 0 {
-                    let frames = analyzer.feed(Array(scratch[0..<read.count]))
+                    let chunk = Array(scratch[0..<read.count])
+                    provider?.feed(chunk)
+                    let frames = analyzer.feed(chunk)
+                    let snapshot = analyzer.lastFeatureSnapshot
+                    let builtinMood = snapshot.flatMap { builtin.estimate(from: $0) }
                     if !frames.isEmpty {
-                        await MainActor.run { self?.receive(frames) }
+                        await MainActor.run {
+                            self?.receive(frames, snapshot: snapshot, builtinMood: builtinMood)
+                        }
                     }
                 }
                 try? await Task.sleep(for: .seconds(Self.readSeconds))
